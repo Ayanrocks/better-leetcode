@@ -110,17 +110,41 @@ export class LeetCodeClient {
   private readonly impit = new Impit({ browser: 'chrome' });
 
   /**
+   * Response headers worth keeping in an error log. Anything outside this list
+   * is dropped: a response may carry Set-Cookie or other credentials, and the
+   * log is written to disk.
+   */
+  private static readonly DIAGNOSTIC_HEADERS = ['cf-mitigated', 'cf-ray', 'content-type'];
+
+  /**
    * Detects a Cloudflare bot challenge, which surfaces as a plain HTTP 403.
    *
-   * @param status - The response status code.
+   * Keyed on `cf-mitigated` alone: an HTML 403 is not proof by itself, since
+   * LeetCode can reject with HTML too, and mislabelling that sends the user
+   * chasing a Cloudflare problem they do not have.
+   *
    * @param headers - The response headers.
    * @returns True when Cloudflare mitigated the request rather than LeetCode.
    */
-  private static isCloudflareChallenge(status: number, headers: Headers): boolean {
-    return (
-      headers.get('cf-mitigated') === 'challenge' ||
-      (status === 403 && (headers.get('content-type') ?? '').includes('text/html'))
-    );
+  private static isCloudflareChallenge(headers: Headers): boolean {
+    return headers.get('cf-mitigated') === 'challenge';
+  }
+
+  /**
+   * Extracts the allowlisted diagnostic headers from a response.
+   *
+   * @param headers - The response headers.
+   * @returns The subset safe to log.
+   */
+  private static pickDiagnosticHeaders(headers: Headers): Record<string, string> {
+    const picked: Record<string, string> = {};
+    for (const name of LeetCodeClient.DIAGNOSTIC_HEADERS) {
+      const value = headers.get(name);
+      if (value !== null) {
+        picked[name] = value;
+      }
+    }
+    return picked;
   }
 
   /**
@@ -656,12 +680,12 @@ export class LeetCodeClient {
     if (!response.ok) {
       // A Cloudflare challenge and a LeetCode rejection both surface as a bare
       // 403; only the body and headers tell them apart.
-      const challenged = LeetCodeClient.isCloudflareChallenge(response.status, response.headers);
+      const challenged = LeetCodeClient.isCloudflareChallenge(response.headers);
       Logger.getInstance().error('api', `Interpret request failed with status ${response.status}`, {
         titleSlug,
         cloudflareChallenge: challenged,
         body: (await response.text()).slice(0, 500),
-        responseHeaders: Object.fromEntries(response.headers.entries()),
+        responseHeaders: LeetCodeClient.pickDiagnosticHeaders(response.headers),
       });
       throw new Error(
         challenged
@@ -709,12 +733,12 @@ export class LeetCodeClient {
     });
 
     if (!response.ok) {
-      const challenged = LeetCodeClient.isCloudflareChallenge(response.status, response.headers);
+      const challenged = LeetCodeClient.isCloudflareChallenge(response.headers);
       Logger.getInstance().error('api', `Submit request failed with status ${response.status}`, {
         titleSlug,
         cloudflareChallenge: challenged,
         body: (await response.text()).slice(0, 500),
-        responseHeaders: Object.fromEntries(response.headers.entries()),
+        responseHeaders: LeetCodeClient.pickDiagnosticHeaders(response.headers),
       });
       throw new Error(
         challenged
@@ -749,12 +773,24 @@ export class LeetCodeClient {
       const response = await this.impit.fetch(url, { method: 'GET', headers });
 
       if (!response.ok) {
+        // Same treatment as interpret/submit: Cloudflare can challenge this
+        // endpoint too, after the submission itself went through.
+        const challenged = LeetCodeClient.isCloudflareChallenge(response.headers);
         Logger.getInstance().error(
           'api',
           `Submission check failed with status ${response.status}`,
-          { submissionId },
+          {
+            submissionId,
+            cloudflareChallenge: challenged,
+            body: (await response.text()).slice(0, 500),
+            responseHeaders: LeetCodeClient.pickDiagnosticHeaders(response.headers),
+          },
         );
-        throw new Error(`Submission check failed with status ${response.status}`);
+        throw new Error(
+          challenged
+            ? `Cloudflare is challenging the submission check (HTTP ${response.status}).`
+            : `Submission check failed with status ${response.status}`,
+        );
       }
 
       const result = (await response.json()) as SubmissionCheckResult;
