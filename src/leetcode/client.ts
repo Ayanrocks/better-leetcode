@@ -13,6 +13,7 @@ import {
   LeetCodeContest,
   ContestInfo,
 } from './types';
+import { Impit } from 'impit';
 import { Logger } from '../logger';
 
 /**
@@ -95,6 +96,32 @@ export class LeetCodeClient {
 
   private endpoint = 'https://leetcode.com';
   private cookies: LeetCodeCookies | undefined;
+  /**
+   * HTTP client used for the Test/Submit REST endpoints.
+   *
+   * Cloudflare fingerprints the TLS handshake (JA3/JA4) before reading a single
+   * header, and Node's own stack is identifiable as a non-browser client. Once
+   * Cloudflare challenges a problem path, `fetch` can never clear it — there is
+   * no JS engine to run the challenge — so those requests stay stuck on HTTP
+   * 403. impit performs the handshake as the impersonated browser would, and
+   * supplies the matching User-Agent and client hints itself, so nothing here
+   * should override them.
+   */
+  private readonly impit = new Impit({ browser: 'chrome' });
+
+  /**
+   * Detects a Cloudflare bot challenge, which surfaces as a plain HTTP 403.
+   *
+   * @param status - The response status code.
+   * @param headers - The response headers.
+   * @returns True when Cloudflare mitigated the request rather than LeetCode.
+   */
+  private static isCloudflareChallenge(status: number, headers: Headers): boolean {
+    return (
+      headers.get('cf-mitigated') === 'challenge' ||
+      (status === 403 && (headers.get('content-type') ?? '').includes('text/html'))
+    );
+  }
 
   /**
    * Updates the target LeetCode endpoint (e.g. https://leetcode.com or https://leetcode.cn).
@@ -553,16 +580,24 @@ export class LeetCodeClient {
 
   /**
    * Builds common HTTP headers for REST API requests.
-   * Includes cookie auth, CSRF token, user-agent, and origin headers.
+   * Includes cookie auth, CSRF token, and origin headers.
+   *
+   * The Sec-Fetch-* trio is what a browser stamps on every XHR and cannot be
+   * suppressed from page JavaScript. Cloudflare challenges these endpoints when
+   * they are missing — measured on interpret_solution, adding them alone turns
+   * a `cf-mitigated: challenge` into a pass. impit supplies the User-Agent and
+   * client hints itself; those are identity, these are request context.
    *
    * @returns The request headers key-value map.
    */
   private buildRestHeaders(): Record<string, string> {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
-      'User-Agent': LeetCodeClient.USER_AGENT,
       Referer: this.endpoint,
       Origin: this.endpoint,
+      'Sec-Fetch-Dest': 'empty',
+      'Sec-Fetch-Mode': 'cors',
+      'Sec-Fetch-Site': 'same-origin',
     };
 
     if (this.cookies) {
@@ -607,7 +642,7 @@ export class LeetCodeClient {
 
     Logger.getInstance().debug('api', `Interpret request: ${titleSlug}`, { lang, questionId });
 
-    const response = await fetch(url, {
+    const response = await this.impit.fetch(url, {
       method: 'POST',
       headers,
       body: JSON.stringify({
@@ -619,10 +654,20 @@ export class LeetCodeClient {
     });
 
     if (!response.ok) {
+      // A Cloudflare challenge and a LeetCode rejection both surface as a bare
+      // 403; only the body and headers tell them apart.
+      const challenged = LeetCodeClient.isCloudflareChallenge(response.status, response.headers);
       Logger.getInstance().error('api', `Interpret request failed with status ${response.status}`, {
         titleSlug,
+        cloudflareChallenge: challenged,
+        body: (await response.text()).slice(0, 500),
+        responseHeaders: Object.fromEntries(response.headers.entries()),
       });
-      throw new Error(`Interpret request failed with status ${response.status}`);
+      throw new Error(
+        challenged
+          ? `Cloudflare is challenging "${titleSlug}" (HTTP ${response.status}).`
+          : `Interpret request failed with status ${response.status}`,
+      );
     }
 
     const result = (await response.json()) as InterpretResponse;
@@ -653,7 +698,7 @@ export class LeetCodeClient {
 
     Logger.getInstance().debug('api', `Submit request: ${titleSlug}`, { lang, questionId });
 
-    const response = await fetch(url, {
+    const response = await this.impit.fetch(url, {
       method: 'POST',
       headers,
       body: JSON.stringify({
@@ -664,10 +709,18 @@ export class LeetCodeClient {
     });
 
     if (!response.ok) {
+      const challenged = LeetCodeClient.isCloudflareChallenge(response.status, response.headers);
       Logger.getInstance().error('api', `Submit request failed with status ${response.status}`, {
         titleSlug,
+        cloudflareChallenge: challenged,
+        body: (await response.text()).slice(0, 500),
+        responseHeaders: Object.fromEntries(response.headers.entries()),
       });
-      throw new Error(`Submit request failed with status ${response.status}`);
+      throw new Error(
+        challenged
+          ? `Cloudflare is challenging "${titleSlug}" (HTTP ${response.status}).`
+          : `Submit request failed with status ${response.status}`,
+      );
     }
 
     const result = (await response.json()) as SubmitResponse;
@@ -693,7 +746,7 @@ export class LeetCodeClient {
     const pollIntervalMs = 1500;
 
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
-      const response = await fetch(url, { method: 'GET', headers });
+      const response = await this.impit.fetch(url, { method: 'GET', headers });
 
       if (!response.ok) {
         Logger.getInstance().error(

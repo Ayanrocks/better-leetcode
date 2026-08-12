@@ -328,9 +328,9 @@
   "packageManager": "bun@1.3.14",
   "scripts": {
     "vscode:prepublish": "bun run package",
-    "compile": "esbuild src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --format=cjs --platform=node",
-    "watch": "esbuild src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --format=cjs --platform=node --watch",
-    "package": "esbuild src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --format=cjs --platform=node --minify",
+    "compile": "esbuild src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --external:impit --format=cjs --platform=node",
+    "watch": "esbuild src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --external:impit --format=cjs --platform=node --watch",
+    "package": "esbuild src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --external:impit --format=cjs --platform=node --minify",
     "compile-tests": "tsc -p tsconfig.test.json",
     "watch-tests": "tsc -p tsconfig.test.json -w",
     "pretest": "bun run compile && bun run compile-tests",
@@ -359,6 +359,7 @@
     "typescript": "^5.4.5"
   },
   "dependencies": {
+    "impit": "^0.14.3",
     "katex": "^0.17.0",
     "marked": "^18.0.5",
     "xss": "^1.0.15"
