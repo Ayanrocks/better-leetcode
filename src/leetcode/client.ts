@@ -13,8 +13,33 @@ import {
   LeetCodeContest,
   ContestInfo,
 } from './types';
-import { Impit } from 'impit';
 import { Logger } from '../logger';
+
+/**
+ * The slice of the Fetch API the REST calls below rely on. Both impit's
+ * `ImpitResponse` and Node's own `Response` satisfy it, which is what lets the
+ * two transports stand in for each other.
+ */
+interface RestResponse {
+  ok: boolean;
+  status: number;
+  headers: Headers;
+  text(): Promise<string>;
+  json(): Promise<unknown>;
+}
+
+/**
+ * Request options the REST calls actually use. Deliberately narrower than the
+ * global `RequestInit`: impit declares its own, with `method` as a literal union,
+ * and only a shape this narrow is assignable to both.
+ */
+interface RestInit {
+  method: 'GET' | 'POST';
+  headers: Record<string, string>;
+  body?: string;
+}
+
+type RestFetch = (url: string, init: RestInit) => Promise<RestResponse>;
 
 /**
  * Helper to parse a raw cookie string and extract LeetCode session and CSRF token.
@@ -97,7 +122,13 @@ export class LeetCodeClient {
   private endpoint = 'https://leetcode.com';
   private cookies: LeetCodeCookies | undefined;
   /**
-   * HTTP client used for the Test/Submit REST endpoints.
+   * Transport for the Test/Submit REST endpoints, resolved once per session.
+   * `undefined` means it has not been resolved yet.
+   */
+  private static restFetch: RestFetch | undefined;
+
+  /**
+   * Resolves the HTTP client used for the Test/Submit REST endpoints.
    *
    * Cloudflare fingerprints the TLS handshake (JA3/JA4) before reading a single
    * header, and Node's own stack is identifiable as a non-browser client. Once
@@ -106,8 +137,54 @@ export class LeetCodeClient {
    * 403. impit performs the handshake as the impersonated browser would, and
    * supplies the matching User-Agent and client hints itself, so nothing here
    * should override them.
+   *
+   * impit is a native module, so it is pulled in with `require` inside a
+   * try/catch instead of a top-level import: a VSIX packaged without the
+   * matching platform binary would otherwise throw while the extension is still
+   * activating, taking every unrelated command down with it. Losing impit only
+   * costs the Cloudflare workaround, so degrade to `fetch` and record why.
+   *
+   * @returns The impit-backed transport, or a `fetch` fallback.
    */
-  private readonly impit = new Impit({ browser: 'chrome' });
+  private static getRestFetch(): RestFetch {
+    if (LeetCodeClient.restFetch !== undefined) {
+      return LeetCodeClient.restFetch;
+    }
+
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const { Impit } = require('impit') as typeof import('impit');
+      const impit = new Impit({ browser: 'chrome' });
+      LeetCodeClient.restFetch = (url, init) => impit.fetch(url, init);
+    } catch (err) {
+      Logger.getInstance().warn(
+        'api',
+        'impit could not be loaded; falling back to fetch, so Cloudflare may block Test/Submit',
+        { error: err instanceof Error ? err.message : String(err) },
+      );
+      // The fallback has no browser TLS fingerprint, so it has to at least send
+      // a browser User-Agent — impit supplies one of its own, buildRestHeaders
+      // deliberately does not.
+      LeetCodeClient.restFetch = (url, init) =>
+        fetch(url, {
+          ...init,
+          headers: { ...init.headers, 'User-Agent': LeetCodeClient.USER_AGENT },
+        });
+    }
+
+    return LeetCodeClient.restFetch;
+  }
+
+  /**
+   * Performs a REST request through the resolved transport.
+   *
+   * @param url - The absolute request URL.
+   * @param init - Standard fetch init options.
+   * @returns The response, from impit or from `fetch`.
+   */
+  private async fetchRest(url: string, init: RestInit): Promise<RestResponse> {
+    return LeetCodeClient.getRestFetch()(url, init);
+  }
 
   /**
    * Response headers worth keeping in an error log. Anything outside this list
@@ -666,7 +743,7 @@ export class LeetCodeClient {
 
     Logger.getInstance().debug('api', `Interpret request: ${titleSlug}`, { lang, questionId });
 
-    const response = await this.impit.fetch(url, {
+    const response = await this.fetchRest(url, {
       method: 'POST',
       headers,
       body: JSON.stringify({
@@ -722,7 +799,7 @@ export class LeetCodeClient {
 
     Logger.getInstance().debug('api', `Submit request: ${titleSlug}`, { lang, questionId });
 
-    const response = await this.impit.fetch(url, {
+    const response = await this.fetchRest(url, {
       method: 'POST',
       headers,
       body: JSON.stringify({
@@ -770,7 +847,7 @@ export class LeetCodeClient {
     const pollIntervalMs = 1500;
 
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
-      const response = await this.impit.fetch(url, { method: 'GET', headers });
+      const response = await this.fetchRest(url, { method: 'GET', headers });
 
       if (!response.ok) {
         // Same treatment as interpret/submit: Cloudflare can challenge this

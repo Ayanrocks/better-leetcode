@@ -330,7 +330,7 @@
     "vscode:prepublish": "bun run package",
     "compile": "esbuild src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --external:impit --format=cjs --platform=node",
     "watch": "esbuild src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --external:impit --format=cjs --platform=node --watch",
-    "package": "esbuild src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --external:impit --format=cjs --platform=node --minify",
+    "package": "esbuild src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --external:impit --format=cjs --platform=node --minify && node scripts/copy-native-deps.mjs",
     "compile-tests": "tsc -p tsconfig.test.json",
     "watch-tests": "tsc -p tsconfig.test.json -w",
     "pretest": "bun run compile && bun run compile-tests",
