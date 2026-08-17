@@ -51,6 +51,12 @@ export function deriveLangFromExtension(filePath: string): string | null {
  */
 export interface ProblemMetadata {
   questionId: string;
+  /**
+   * The problem number shown on the website (e.g. "3028"), as opposed to the
+   * internal `questionId` (e.g. "3311") that the test/submit endpoints require.
+   * Optional: .metadata.json files written by older versions do not have it.
+   */
+  questionFrontendId?: string;
   titleSlug: string;
   lang: string;
   originalSnippet: string;
@@ -549,6 +555,7 @@ export async function handleOpenProblem(
   const metadataPath = path.join(problemDir, '.metadata.json');
   const metadata: ProblemMetadata = {
     questionId: details.questionId,
+    questionFrontendId: details.questionFrontendId,
     titleSlug: details.titleSlug,
     lang: targetLang,
     originalSnippet: codeSnippet,
